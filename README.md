@@ -2,103 +2,72 @@
 
 <img src="assets/logo/nautiq-logo-navy.png" alt="Nautiq" width="96">
 
-Community app for sailors and liveaboards to ask and share technical boat repair knowledge. iOS app (App Store, v1.0.4), web app and marketing site on one Supabase backend.
+A community app where sailors and liveaboards ask repair questions and share the fixes that worked on their own boats.
 
-Solo build: product, mobile and web frontend, backend, AI pipeline, release.
-
-This repository documents the architecture. Source code, schema SQL, keys and deployment config are private.
+Live on the iOS App Store. Solo build.
 
 | Feed | Ask and share | Repair knowledge | Community |
 |---|---|---|---|
 | ![](assets/screenshots/01-nautiq-overview.png) | ![](assets/screenshots/02-ask-and-share.png) | ![](assets/screenshots/03-repair-knowledge.png) | ![](assets/screenshots/04-community-context.png) |
 
-## System
+## The problem
 
-```
- iOS / Android app (Expo)      app.nautiq.world (Next.js)      nautiq.world (Vite)
-            │                           │                             │
-            └──────────── supabase-js / @supabase/ssr ────────────────┘
-                                        │
-                 ┌──────────────────────┴───────────────────────┐
-                 │ Supabase                                      │
-                 │  Postgres + RLS · Auth · Storage · pgvector   │
-                 │  pg_net triggers ──▶ Edge Functions (Deno)    │
-                 └──────────────────────┬───────────────────────┘
-                                        │
-              OpenAI (embeddings, gpt-4o-mini) · DeepL · Expo Push
-```
+Something breaks on board: the bilge pump at 2 am, a watermaker that won't prime, a charger throwing an error code. The answer usually exists, but it's scattered:
 
-| Component | Stack |
-|---|---|
-| Mobile app | Expo SDK, React Native, TypeScript, Expo Router (typed routes), Zustand, expo-secure-store, expo-notifications, expo-updates |
-| Web app | Next.js App Router, TypeScript, Tailwind, `@supabase/ssr`, zod; deployed to Cloudflare Workers via OpenNext |
-| Marketing site | Vite, React, shadcn/ui (Radix), TanStack Query |
-| Backend | Supabase: Postgres, Auth, Storage, Row Level Security, pgvector, pg_net, Edge Functions |
-| Testing | Vitest (app, web), Playwright (web e2e) |
-| Release | EAS Build + EAS Submit (iOS), EAS Update channels `preview` / `production` with pinned runtime version |
+- Forum threads from years ago about a different boat
+- WhatsApp and Facebook groups where answers scroll away within a day
+- Manuals that tell you what the part is, not why it failed
+- Long YouTube videos that cover a different model
+- The experienced sailor three boats down, if they happen to be around
 
-## Data model
+Fixes that took someone a weekend to figure out get lost in a chat history. The next person with the same boat and the same problem starts from zero.
 
-Core tables in `public`, built up through incremental Supabase migrations.
+## What Nautiq does
 
-| Domain | Tables |
-|---|---|
-| Users | `users` (roles: user / admin / superadmin, boat type, model, year), `follows`, `user_blocks` |
-| Content | `posts` (status: draft / pending / published / rejected, multi-category, language, `embedding vector(1536)`), `post_drafts`, `post_translations`, `comments` (replies, mentions), `post_reactions`, `bookmarks` |
-| Taxonomy | `categories` (per-category `approval_required`), `category_subcategories` |
-| Chat | `chat_threads`, `chat_members` (read markers), `chat_messages` |
-| Moderation | `moderation_actions`, `content_reports`, `admin_audit_log`, `support_requests` |
-| Notifications | `notifications`, `user_notification_preferences`, `user_push_tokens` |
+**One place for practical boat knowledge, organized by boat system and searchable by symptom.**
 
-Access control:
-- RLS on every table; public profiles exposed only through a restricted view (`user_public_profiles`).
-- Storage: path-scoped insert policies, chat media readable only by thread members, sanitized object keys.
-- Account deletion via Edge Function (App Store requirement), removes user data and storage objects.
+- **Ask:** post a problem with photos. Nautiq sorts it into the right boat system (electrical, engine, water systems, …) automatically.
+- **Share:** document a fix once, so the next person with the same problem finds it.
+- **Find:** search by describing the problem in your own words. Results match by meaning, not just keywords.
+- **Context:** profiles show boat type, model and year, so you can judge whether advice fits your boat.
+- **Discuss:** comments, replies and mentions on every post; direct chat with photos for longer back-and-forth.
+- **Read in your language:** posts are translated on demand. Sailors are international; good fixes shouldn't be locked to one language.
+- **Follow:** a For You feed that puts mutual follows first, then people you follow, then everyone else. Bookmarks for fixes you want to keep.
+- **On the web:** posts are readable at app.nautiq.world without installing the app.
 
-## AI pipeline
+## Who it's for
 
-```
-post insert/update ─trigger─▶ embed-post ─▶ posts.embedding ─trigger─▶ categorize-post
-                               (skips if title/body unchanged)          ├─ tier 1: kNN vote over categorized posts (SQL)
-                                                                        └─ tier 2: gpt-4o-mini fallback
-search query ─▶ semantic-search ─▶ embed query ─▶ match_posts (cosine, HNSW)
-```
+- Liveaboards dealing with daily technical issues
+- Owners maintaining their own boats, from first-time buyers to experienced cruisers
+- Sailors preparing a boat for a passage or a refit
+- Anyone who has fixed something and wants it to help the next person
 
-| Function | Implementation |
-|---|---|
-| Embeddings | OpenAI `text-embedding-3-small`, 1536-d, stored in `pgvector`, HNSW index with cosine ops. Backfill function for existing posts |
-| Categorization tier 1 | `classify_post_by_embedding`: nearest published, categorized neighbors with similarity > 0.55, category weights summed by similarity. Accepted at confidence ≥ 0.6; second category added if its weight > 50 % of the top one |
-| Categorization tier 2 | `gpt-4o-mini` when tier 1 has no confident match. Posts that stay uncategorized go to the moderation queue |
-| Semantic search | Query embedding → `match_posts` RPC, similarity threshold 0.3, top 20 |
-| Translation | DeepL API, results cached in `post_translations` |
+## Trust and safety
 
-Triggers call Edge Functions asynchronously through `pg_net`, so posting never waits for the AI calls.
+Bad advice on a boat can be expensive or dangerous, so quality controls were built in from the start:
 
-## Moderation
+- Moderation queue: new posts in selected categories are reviewed before going public
+- Reporting, user blocking and clear community rules
+- Private chat media, minimal public profile data, in-app account deletion
+- Clear disclaimer: the community shares experience; safety-critical repairs still need judgment and verification
 
-- Approval gate per category (`approval_required`), always on for uncategorized posts.
-- Admin queue: approve, reject with feedback to the author, re-categorize.
-- User reports, user blocks, audit log for admin actions; superadmin manages roles.
-- Community rules, EULA, privacy policy and disclaimer served from nautiq.world (App Store review requirement for UGC apps).
+## Design principles
 
-## Notifications
+- **Problem-first, not feed-first:** built for someone mid-repair who needs an answer, not for endless scrolling.
+- **Mobile-first:** users are on board, in a marina or in a workshop, rarely at a desk.
+- **Calm interface:** nautical identity without decoration, readable on a phone in the cockpit.
 
-`send-notifications` Edge Function: in-app notification center plus Expo Push for new comments, replies, mentions, published posts and chat messages. Per-type user preferences; tokens Expo reports as `DeviceNotRegistered` are removed.
+## Roadmap
 
-## Web app
+- Reputation and trust signals for helpful members
+- Better topic organization per boat system
+- Personal knowledge collections
 
-- Mirrors the app except chat and push.
-- Public read-only access for SEO: slug-based post URLs (`/posts/[slug]`, collision suffix), profiles at `/u/[username]`.
-- Same Supabase Auth: one account across app and web.
+## Built with
 
-## Release flow
+Expo / React Native · Next.js · Supabase · OpenAI embeddings (categorization, search) · DeepL (translation)
 
-- `release:ios`: bump version → sync runtime version → verify EAS Update config → EAS build → auto-submit to App Store Connect.
-- JS/asset fixes ship over the air through EAS Update (`preview` first, then `production`); native changes require a new build.
-
-## Status
-
-Live on the iOS App Store.
+Source code is private.
 
 ## License
 
